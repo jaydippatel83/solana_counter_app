@@ -1,17 +1,18 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useWallet, useConnection } from "@solana/wallet-adapter-react";
+import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import * as anchor from "@coral-xyz/anchor";
-import { Connection, Keypair, PublicKey, SystemProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
-import { Idl, Program } from "@coral-xyz/anchor"; 
+import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
+import { Program } from "@coral-xyz/anchor"; 
 import IDL from "../../target/idl/counter.json";
 
 const PROGRAM_ID = new PublicKey("9zHmFM4RbsHrXNKkoSZyPoCyWHZNB4CsSuQWMryzrvcK");
-const CLUSTER_URL = "https://api.devnet.solana.com";
 
 export default function CounterApp() {
-  const [connection, setConnection] = useState<Connection | null>(null);
-  const [wallet, setWallet] = useState<Keypair | null>(null);
+  const { connection } = useConnection();
+  const { publicKey, wallet, signTransaction, signAllTransactions } = useWallet();
   const [program, setProgram] = useState<Program | null>(null);
   const [counterKeypair, setCounterKeypair] = useState<Keypair | null>(null);
   const [counter, setCounter] = useState<PublicKey | null>(null);
@@ -21,66 +22,26 @@ export default function CounterApp() {
   const [setValue, setSetValue] = useState<string>("");
 
   useEffect(() => {
-    initializeConnection();
-  }, []);
-
-  const initializeConnection = async () => {
-    try {
-      const conn = new Connection(CLUSTER_URL, "confirmed");
-      setConnection(conn);
-      setMessage({ type: "info", text: "Connected to Solana Devnet" });
-    } catch (error: any) {
-      setMessage({ type: "error", text: `Connection error: ${error.message}` });
+    if (publicKey && connection && signTransaction && signAllTransactions) {
+      initializeProgram();
+    } else {
+      setProgram(null);
+      setCount(null);
     }
-  };
+  }, [publicKey, connection, signTransaction, signAllTransactions]);
 
-  const connectWallet = async () => {
-    if (!connection) {
-      setMessage({ type: "error", text: "Connection not initialized" });
+  const initializeProgram = async () => {
+    if (!publicKey || !connection || !signTransaction || !signAllTransactions) {
       return;
     }
 
-    setLoading("Connecting wallet...");
-    setMessage(null);
-
     try {
-      // Get or create wallet via API route
-      const response = await fetch("/api/wallet", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "getOrCreate" }),
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to get or create wallet");
-      }
-
-      const { publicKey, secretKey } = await response.json() as { publicKey: string, secretKey: number[] };
-      const userWallet = Keypair.fromSecretKey(new Uint8Array(secretKey));
-      setWallet(userWallet);
-
       const provider = new anchor.AnchorProvider(
         connection,
         {
-          publicKey: userWallet.publicKey,
-          signTransaction: async (tx) => {
-            if (tx instanceof Transaction) {
-              tx.partialSign(userWallet);
-            } else if (tx instanceof VersionedTransaction) {
-              tx.sign([userWallet]);
-            }
-            return tx;
-          },
-          signAllTransactions: async (txs) => {
-            return txs.map((tx) => {
-              if (tx instanceof Transaction) {
-                tx.partialSign(userWallet);
-              } else if (tx instanceof VersionedTransaction) {
-                tx.sign([userWallet]);
-              }
-              return tx;
-            });
-          },
+          publicKey,
+          signTransaction,
+          signAllTransactions,
         },
         { commitment: "confirmed" }
       );
@@ -112,17 +73,10 @@ export default function CounterApp() {
       setCounterKeypair(counterKp);
       setCounter(counterKp.publicKey);
 
-      setMessage({
-        type: "success",
-        text: `Wallet connected: ${userWallet.publicKey.toBase58().slice(0, 8)}...`,
-      });
-
       // Try to fetch counter if it exists
       await fetchCounter(programInstance, counterKp.publicKey);
     } catch (error: any) {
-      setMessage({ type: "error", text: `Wallet error: ${error.message}` });
-    } finally {
-      setLoading(null);
+      setMessage({ type: "error", text: `Initialization error: ${error.message}` });
     }
   };
 
@@ -137,7 +91,7 @@ export default function CounterApp() {
   };
 
   const initialize = async () => {
-    if (!program || !wallet || !counter || !counterKeypair) {
+    if (!program || !publicKey || !counter || !counterKeypair) {
       setMessage({ type: "error", text: "Please connect wallet first" });
       return;
     }
@@ -149,7 +103,7 @@ export default function CounterApp() {
       const tx = await program.methods
         .initialize()
         .accounts({
-          payer: wallet.publicKey,
+          payer: publicKey,
           counter: counter,
           systemProgram: SystemProgram.programId,
         })
@@ -267,7 +221,7 @@ export default function CounterApp() {
   };
 
   const closeCounter = async () => {
-    if (!program || !wallet || !counter) {
+    if (!program || !publicKey || !counter) {
       setMessage({ type: "error", text: "Please connect wallet first" });
       return;
     }
@@ -283,7 +237,7 @@ export default function CounterApp() {
       const tx = await program.methods
         .close()
         .accounts({
-          payer: wallet.publicKey,
+          payer: publicKey,
           counter: counter,
         })
         .rpc();
@@ -305,27 +259,22 @@ export default function CounterApp() {
     <div className="container">
       <h1>Solana Counter App</h1>
 
-      {!wallet ? (
+      <div style={{ display: "flex", justifyContent: "center", marginBottom: "1.5rem" }}>
+        <WalletMultiButton />
+      </div>
+
+      {!publicKey ? (
         <div>
           <p style={{ marginBottom: "1rem", textAlign: "center" }}>
-            Connect your wallet to interact with the counter program
+            Connect your Phantom wallet to interact with the counter program
           </p>
-          <div style={{ textAlign: "center" }}>
-            <button
-              className="button"
-              onClick={connectWallet}
-              disabled={loading !== null}
-            >
-              {loading ? "Connecting..." : "Connect Wallet"}
-            </button>
-          </div>
         </div>
       ) : (
         <>
           <div className="wallet-info">
-            <strong>Wallet:</strong> {wallet.publicKey.toBase58()}
+            <strong>Wallet:</strong> {publicKey.toBase58()}
             <br />
-            <strong>Counter PDA:</strong> {counter?.toBase58()}
+            <strong>Counter Account:</strong> {counter?.toBase58()}
           </div>
 
           <div className="counter-display">
@@ -406,7 +355,7 @@ export default function CounterApp() {
         </div>
       )}
 
-      {loading && loading !== "Connecting wallet..." && (
+      {loading && (
         <div className="status info">
           {loading}
         </div>
@@ -414,4 +363,3 @@ export default function CounterApp() {
     </div>
   );
 }
-
